@@ -1,0 +1,594 @@
+name: Build Ilarion APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Create project files
+        run: |
+          mkdir -p app/src/main/java/com/ilarion/keyboard
+          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/res/drawable
+
+          cat > settings.gradle <<'EOF_A1'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "Ilarion"
+          include ':app'
+          EOF_A1
+
+          cat > build.gradle <<'EOF_A2'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF_A2
+
+          cat > app/build.gradle <<'EOF_A3'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.ilarion.keyboard'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.ilarion.keyboard'
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+          EOF_A3
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF_A4'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="ايلاريون"
+                  android:icon="@drawable/ic_launcher"
+                  android:allowBackup="false">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".IlarionIME"
+                      android:label="ايلاريون"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_INPUT_METHOD">
+                      <intent-filter>
+                          <action android:name="android.view.InputMethod"/>
+                      </intent-filter>
+                      <meta-data android:name="android.view.im" android:resource="@xml/method"/>
+                  </service>
+              </application>
+          </manifest>
+          EOF_A4
+
+          cat > app/src/main/res/xml/method.xml <<'EOF_A5'
+          <?xml version="1.0" encoding="utf-8"?>
+          <input-method xmlns:android="http://schemas.android.com/apk/res/android"/>
+          EOF_A5
+
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF_A6'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#000000" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#E53935" android:fillType="evenOdd"
+                  android:pathData="M54,18 L84,90 L70,90 L64,75 L44,75 L38,90 L24,90 Z M54,40 L60,62 L48,62 Z"/>
+          </vector>
+          EOF_A6
+
+          cat > app/src/main/java/com/ilarion/keyboard/MainActivity.java <<'EOF_A7'
+          package com.ilarion.keyboard;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.view.inputmethod.InputMethodManager;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  l.setGravity(Gravity.CENTER);
+                  l.setPadding(48, 48, 48, 48);
+                  l.setBackgroundColor(Color.BLACK);
+
+                  TextView t = new TextView(this);
+                  t.setText("ايلاريون");
+                  t.setTextColor(Color.parseColor("#E53935"));
+                  t.setTextSize(40);
+                  t.setGravity(Gravity.CENTER);
+                  l.addView(t);
+
+                  Button b1 = new Button(this);
+                  b1.setText("1) تفعيل الكيبورد");
+                  b1.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
+                  l.addView(b1);
+
+                  Button b2 = new Button(this);
+                  b2.setText("2) اختيار الكيبورد");
+                  b2.setOnClickListener(v -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker());
+                  l.addView(b2);
+
+                  EditText e = new EditText(this);
+                  e.setHint("جرب الكتابة هنا");
+                  e.setHintTextColor(Color.GRAY);
+                  e.setTextColor(Color.WHITE);
+                  l.addView(e);
+
+                  setContentView(l);
+              }
+          }
+          EOF_A7
+
+          cat > app/src/main/java/com/ilarion/keyboard/IlarionIME.java <<'EOF_A8'
+          package com.ilarion.keyboard;
+
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.inputmethodservice.InputMethodService;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.text.InputType;
+          import android.text.TextUtils;
+          import android.view.*;
+          import android.view.inputmethod.EditorInfo;
+          import android.view.inputmethod.InputConnection;
+          import android.widget.*;
+
+          import java.io.*;
+          import java.util.ArrayList;
+
+          public class IlarionIME extends InputMethodService {
+              static final int MAX_CLIP = 10000;
+              static final Object LOCK = new Object();
+              // خلفية، مفتاح، نص، تمييز
+              static final String[][] THEMES = {
+                  {"#000000", "#1E1E1E", "#FFFFFF", "#E53935"},
+                  {"#0D1B2A", "#1B263B", "#E0E1DD", "#4FC3F7"},
+                  {"#1B0A2A", "#2E1A47", "#F3E5F5", "#BA68C8"},
+                  {"#FFFFFF", "#E8EAED", "#202124", "#1A73E8"},
+                  {"#0B2A1A", "#14432B", "#E8F5E9", "#66BB6A"},
+                  {"#2A1A0B", "#47301A", "#FFF3E0", "#FFA726"},
+              };
+              static final String[] ZAK = {
+                  "꧁ ꧂", "『 』", "【 】", "༺ ༻", "❝ ❞", "« »",
+                  "★", "✿", "❀", "♛", "♡", "✧",
+                  "۞", "❥", "ـــ", "﷽", "☪", "⚡",
+                  "•••", "☆彡", "♕", "❖", "✪", "〘 〙"
+              };
+              static final String[] SYMS = {
+                  "~", "+", "-", "_", ".", "*",
+                  "|", "/", "#", "•", "✦", "♡",
+                  "★", "@", "=", "،", "❀", "꧁"
+              };
+
+              final Handler hd = new Handler(Looper.getMainLooper());
+              final ArrayList<String> clips = new ArrayList<>();
+              LinearLayout root;
+              boolean arabic = true, symbols = false, shift = false;
+              int theme = 0, mode = 0; // 0 مفاتيح, 1 حافظة, 2 زخرفة, 3 إشارة
+              String sym = null;       // الإشارة بدل المسافة (null = مطفي)
+              SharedPreferences prefs;
+              ClipboardManager cm;
+              File clipFile;
+
+              @Override public void onCreate() {
+                  super.onCreate();
+                  prefs = getSharedPreferences("ilarion", MODE_PRIVATE);
+                  theme = prefs.getInt("theme", 0);
+                  sym = prefs.getString("sym", null);
+                  clipFile = new File(getFilesDir(), "clips.txt");
+                  loadClips();
+                  cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                  cm.addPrimaryClipChangedListener(() -> {
+                      try {
+                          ClipData d = cm.getPrimaryClip();
+                          if (d == null || d.getItemCount() == 0) return;
+                          CharSequence t = d.getItemAt(0).coerceToText(this);
+                          if (t != null) addClip(t.toString());
+                      } catch (Exception ignored) {}
+                  });
+              }
+
+              // ---------- الحافظة ----------
+              void addClip(String s) {
+                  if (s.trim().isEmpty()) return;
+                  clips.remove(s);
+                  clips.add(0, s);
+                  while (clips.size() > MAX_CLIP) clips.remove(clips.size() - 1);
+                  saveClips();
+                  if (mode == 1) rerender();
+              }
+
+              void saveClips() {
+                  final ArrayList<String> snap = new ArrayList<>(clips);
+                  new Thread(() -> {
+                      synchronized (LOCK) {
+                          try (BufferedWriter w = new BufferedWriter(new FileWriter(clipFile))) {
+                              for (String s : snap) {
+                                  w.write(s.replace("\\", "\\\\").replace("\n", "\\n"));
+                                  w.newLine();
+                              }
+                          } catch (Exception ignored) {}
+                      }
+                  }).start();
+              }
+
+              void loadClips() {
+                  synchronized (LOCK) {
+                      if (!clipFile.exists()) return;
+                      try (BufferedReader r = new BufferedReader(new FileReader(clipFile))) {
+                          String line;
+                          while ((line = r.readLine()) != null && clips.size() < MAX_CLIP) clips.add(dec(line));
+                      } catch (Exception ignored) {}
+                  }
+              }
+
+              static String dec(String s) {
+                  StringBuilder b = new StringBuilder();
+                  for (int i = 0; i < s.length(); i++) {
+                      char c = s.charAt(i);
+                      if (c == '\\' && i + 1 < s.length()) {
+                          char n = s.charAt(++i);
+                          b.append(n == 'n' ? '\n' : n);
+                      } else b.append(c);
+                  }
+                  return b.toString();
+              }
+
+              // ---------- الواجهة ----------
+              @Override public View onCreateInputView() {
+                  root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+                  render();
+                  return root;
+              }
+
+              @Override public void onStartInputView(EditorInfo info, boolean restarting) {
+                  super.onStartInputView(info, restarting);
+                  int c = info.inputType & InputType.TYPE_MASK_CLASS;
+                  symbols = (c == InputType.TYPE_CLASS_NUMBER || c == InputType.TYPE_CLASS_PHONE);
+                  shift = false;
+                  mode = 0;
+                  render();
+              }
+
+              void rerender() { hd.post(this::render); }
+
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+              int col(String s) { return Color.parseColor(s); }
+
+              GradientDrawable rounded(int color) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color);
+                  g.setCornerRadius(dp(8));
+                  return g;
+              }
+
+              LinearLayout row() {
+                  LinearLayout r = new LinearLayout(this);
+                  r.setOrientation(LinearLayout.HORIZONTAL);
+                  r.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+                  r.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  return r;
+              }
+
+              View key(String label, float w, int h, int size, int bg, int fg, boolean repeat, Runnable r) {
+                  final TextView t = new TextView(this);
+                  t.setText(label);
+                  t.setGravity(Gravity.CENTER);
+                  t.setTextSize(size);
+                  t.setTextColor(fg);
+                  t.setSingleLine(true);
+                  t.setBackground(rounded(bg));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(h), w);
+                  lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+                  t.setLayoutParams(lp);
+                  final Runnable[] rep = new Runnable[1];
+                  rep[0] = () -> {
+                      if (!t.isAttachedToWindow()) return;
+                      r.run();
+                      hd.postDelayed(rep[0], 55);
+                  };
+                  t.setOnTouchListener((v, e) -> {
+                      switch (e.getActionMasked()) {
+                          case MotionEvent.ACTION_DOWN:
+                              v.setAlpha(0.55f);
+                              v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                              r.run();
+                              if (repeat) hd.postDelayed(rep[0], 400);
+                              return true;
+                          case MotionEvent.ACTION_UP:
+                          case MotionEvent.ACTION_CANCEL:
+                              v.setAlpha(1f);
+                              hd.removeCallbacks(rep[0]);
+                              return true;
+                      }
+                      return true;
+                  });
+                  return t;
+              }
+
+              View normal(String label, float w, Runnable r) {
+                  String[] T = THEMES[theme];
+                  return key(label, w, 50, 20, col(T[1]), col(T[2]), false, r);
+              }
+
+              View special(String label, float w, boolean active, boolean repeat, Runnable r) {
+                  String[] T = THEMES[theme];
+                  int acc = col(T[3]);
+                  int bg = active ? acc : ((acc & 0xFFFFFF) | 0x66000000);
+                  int fg = active ? col(T[0]) : col(T[2]);
+                  return key(label, w, 50, 18, bg, fg, repeat, r);
+              }
+
+              View tb(String label, boolean active, Runnable r) {
+                  String[] T = THEMES[theme];
+                  return key(label, 1f, 40, 16, active ? col(T[3]) : col(T[1]),
+                          active ? col(T[0]) : col(T[3]), false, r);
+              }
+
+              View spacer(float w) {
+                  View v = new View(this);
+                  v.setLayoutParams(new LinearLayout.LayoutParams(0, dp(50), w));
+                  return v;
+              }
+
+              void render() {
+                  if (root == null) return;
+                  String[] T = THEMES[theme];
+                  root.removeAllViews();
+                  root.setBackgroundColor(col(T[0]));
+                  root.setPadding(dp(3), dp(3), dp(3), dp(3));
+                  root.addView(toolbar());
+                  if (mode == 0) addKeys();
+                  else if (mode == 1) clipPanel();
+                  else if (mode == 2) zakPanel();
+                  else symPanel();
+              }
+
+              View toolbar() {
+                  LinearLayout r = row();
+                  r.addView(tb("📋", mode == 1, () -> setMode(1)));
+                  r.addView(tb("🎨", false, () -> {
+                      theme = (theme + 1) % THEMES.length;
+                      prefs.edit().putInt("theme", theme).apply();
+                      rerender();
+                  }));
+                  r.addView(tb("✦", mode == 2, () -> setMode(2)));
+                  r.addView(tb(sym == null ? "~" : "~ " + sym, mode == 3 || sym != null, () -> setMode(3)));
+                  r.addView(tb(arabic ? "En" : "ع", false, () -> {
+                      arabic = !arabic;
+                      symbols = false;
+                      shift = false;
+                      mode = 0;
+                      rerender();
+                  }));
+                  r.addView(tb("⌄", false, () -> requestHideSelf(0)));
+                  return r;
+              }
+
+              void setMode(int m) {
+                  mode = (mode == m) ? 0 : m;
+                  rerender();
+              }
+
+              // ---------- لوحة المفاتيح ----------
+              void addKeys() {
+                  String[] rows;
+                  if (symbols) rows = new String[]{"1234567890", "@#$%&-+()/", "*\"':;!؟؛_="};
+                  else if (arabic) rows = new String[]{"ضصثقفغعهخحج", "شسيبلاتنمكط", "ذءؤرىةوزظد"};
+                  else rows = new String[]{"qwertyuiop", "asdfghjkl", "zxcvbnm"};
+
+                  boolean eng = !arabic && !symbols;
+                  for (int i = 0; i < 3; i++) {
+                      LinearLayout r = row();
+                      if (eng && i == 1) r.addView(spacer(0.5f));
+                      if (eng && i == 2) r.addView(special("⇧", 1.5f, shift, false, () -> { shift = !shift; rerender(); }));
+                      for (char ch : rows[i].toCharArray()) {
+                          final String s = String.valueOf(ch);
+                          String label = (shift && eng) ? s.toUpperCase() : s;
+                          if (symbols) r.addView(normal(label, 1f, () -> put(s)));
+                          else r.addView(normal(label, 1f, () -> typeChar(s)));
+                      }
+                      if (eng && i == 1) r.addView(spacer(0.5f));
+                      if (i == 2) r.addView(special("⌫", 1.5f, false, true, this::del));
+                      root.addView(r);
+                  }
+
+                  LinearLayout b = row();
+                  b.addView(special(symbols ? (arabic ? "ابج" : "abc") : "123", 1.4f, false, false,
+                          () -> { symbols = !symbols; rerender(); }));
+                  final String comma = arabic ? "،" : ",";
+                  b.addView(normal(comma, 1f, () -> put(comma)));
+                  String spLabel = sym == null ? (arabic ? "ايلاريون" : "Ilarion") : "␣ = " + sym;
+                  b.addView(normal(spLabel, 4f, this::space));
+                  b.addView(normal(".", 1f, () -> put(".")));
+                  b.addView(special("↵", 1.6f, false, false, this::enter));
+                  root.addView(b);
+              }
+
+              // ---------- الإدخال ----------
+              void put(String s) {
+                  InputConnection ic = getCurrentInputConnection();
+                  if (ic != null) ic.commitText(s, 1);
+              }
+
+              void typeChar(String s) {
+                  InputConnection ic = getCurrentInputConnection();
+                  if (ic == null) return;
+                  if (sym != null) {
+                      CharSequence before = ic.getTextBeforeCursor(1, 0);
+                      if (before == null || before.length() == 0 || before.charAt(0) == '\n') ic.commitText(sym, 1);
+                  }
+                  if (shift && !arabic && !symbols) {
+                      s = s.toUpperCase();
+                      shift = false;
+                      rerender();
+                  }
+                  ic.commitText(s, 1);
+              }
+
+              void space() { put(sym == null ? " " : sym); }
+
+              void del() { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); }
+
+              void enter() {
+                  EditorInfo ei = getCurrentInputEditorInfo();
+                  InputConnection ic = getCurrentInputConnection();
+                  if (ei != null && ic != null) {
+                      int a = ei.imeOptions & EditorInfo.IME_MASK_ACTION;
+                      if ((ei.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0
+                              && a != EditorInfo.IME_ACTION_NONE && a != EditorInfo.IME_ACTION_UNSPECIFIED) {
+                          ic.performEditorAction(a);
+                          return;
+                      }
+                  }
+                  sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+              }
+
+              // ---------- لوحة الحافظة ----------
+              void clipPanel() {
+                  final String[] T = THEMES[theme];
+                  LinearLayout top = row();
+                  top.addView(special("⌨ رجوع", 1.5f, false, false, () -> { mode = 0; rerender(); }));
+                  top.addView(special("🗑 مسح الكل", 1.5f, false, false, () -> { clips.clear(); saveClips(); rerender(); }));
+                  root.addView(top);
+
+                  TextView info = new TextView(this);
+                  info.setText(clips.size() + " / " + MAX_CLIP + "  •  اضغط للإدراج، ضغطة طويلة للحذف");
+                  info.setTextColor(col(T[3]));
+                  info.setTextSize(12);
+                  info.setGravity(Gravity.CENTER);
+                  root.addView(info);
+
+                  ListView lv = new ListView(this);
+                  lv.setDivider(null);
+                  lv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(190)));
+                  lv.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, clips) {
+                      @Override public View getView(int p, View c, ViewGroup g) {
+                          TextView t = (TextView) super.getView(p, c, g);
+                          t.setTextColor(col(T[2]));
+                          t.setTextSize(16);
+                          t.setMaxLines(2);
+                          t.setEllipsize(TextUtils.TruncateAt.END);
+                          t.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+                          t.setBackground(rounded(col(T[1])));
+                          return t;
+                      }
+                  });
+                  lv.setOnItemClickListener((p, v, pos, id) -> {
+                      if (pos < clips.size()) put(clips.get(pos));
+                  });
+                  lv.setOnItemLongClickListener((p, v, pos, id) -> {
+                      if (pos < clips.size()) { clips.remove(pos); saveClips(); rerender(); }
+                      return true;
+                  });
+                  root.addView(lv);
+              }
+
+              // ---------- لوحة الزخرفة ----------
+              void zakPanel() {
+                  LinearLayout top = row();
+                  top.addView(special("⌨ رجوع", 1.5f, false, false, () -> { mode = 0; rerender(); }));
+                  root.addView(top);
+                  for (int i = 0; i < ZAK.length; i += 6) {
+                      LinearLayout r = row();
+                      for (int j = i; j < i + 6 && j < ZAK.length; j++) {
+                          final String z = ZAK[j];
+                          r.addView(normal(z, 1f, () -> insertDeco(z)));
+                      }
+                      root.addView(r);
+                  }
+              }
+
+              void insertDeco(String z) {
+                  InputConnection ic = getCurrentInputConnection();
+                  if (ic == null) return;
+                  if (z.contains(" ")) {
+                      String[] p = z.split(" ", 2);
+                      ic.commitText(p[0], 1);
+                      ic.commitText(p[1], 0); // المؤشر يبقى بين الرمزين
+                  } else ic.commitText(z, 1);
+              }
+
+              // ---------- لوحة الإشارة (بدل المسافة) ----------
+              void symPanel() {
+                  LinearLayout top = row();
+                  top.addView(special("⌨ رجوع", 1.5f, false, false, () -> { mode = 0; rerender(); }));
+                  top.addView(special("⛔ طفي", 1.5f, sym == null, false, () -> setSym(null)));
+                  top.addView(special("آخر حرف قبل المؤشر", 3f, false, false, () -> {
+                      InputConnection ic = getCurrentInputConnection();
+                      if (ic == null) return;
+                      CharSequence b = ic.getTextBeforeCursor(1, 0);
+                      if (b != null && b.length() == 1) {
+                          ic.deleteSurroundingText(1, 0);
+                          setSym(b.toString());
+                      }
+                  }));
+                  root.addView(top);
+                  for (int i = 0; i < SYMS.length; i += 6) {
+                      LinearLayout r = row();
+                      for (int j = i; j < i + 6 && j < SYMS.length; j++) {
+                          final String s = SYMS[j];
+                          r.addView(normal(s, 1f, () -> setSym(s)));
+                      }
+                      root.addView(r);
+                  }
+              }
+
+              void setSym(String s) {
+                  sym = s;
+                  SharedPreferences.Editor e = prefs.edit();
+                  if (s == null) e.remove("sym"); else e.putString("sym", s);
+                  e.apply();
+                  mode = 0;
+                  rerender();
+              }
+          }
+          EOF_A8
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ilarion-APK
+          path: app/build/outputs/apk/debug/*.apk
